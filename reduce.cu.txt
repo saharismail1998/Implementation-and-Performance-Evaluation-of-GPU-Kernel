@@ -1,0 +1,188 @@
+#include <time.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <cuda_runtime.h>
+
+#define N (1 << 24)
+#define THREADS 256
+
+#define CUDA_CHECK(call) do { \
+    cudaError_t err = call; \
+    if (err != cudaSuccess) { \
+        fprintf(stderr, "CUDA error: %s\n", cudaGetErrorString(err)); \
+        exit(EXIT_FAILURE); \
+    } \
+} while (0)
+
+// First stage: each block reduces part of the input array.
+__global__ void reduceBlocks(const float *input,
+                             float *partial,
+                             int n) {
+    __shared__ float shared[THREADS];
+
+    unsigned int tid = threadIdx.x;
+    unsigned int idx = blockIdx.x * blockDim.x + tid;
+
+    shared[tid] = (idx < n) ? input[idx] : 0.0f;
+    __syncthreads();
+
+    // Tree reduction inside the block
+    for (unsigned int stride = blockDim.x / 2;
+         stride > 0; stride >>= 1) {
+        if (tid < stride) {
+            shared[tid] += shared[tid + stride];
+        }
+        __syncthreads();
+    }
+
+    if (tid == 0) {
+        partial[blockIdx.x] = shared[0];
+    }
+}
+
+// Second stage: one block reduces the partial sums.
+__global__ void reduceFinal(const float *partial,
+                            float *result,
+                            int count) {
+    __shared__ float shared[THREADS];
+
+    unsigned int tid = threadIdx.x;
+    float sum = 0.0f;
+
+    for (int i = tid; i < count; i += blockDim.x) {
+        sum += partial[i];
+    }
+
+    shared[tid] = sum;
+    __syncthreads();
+
+    for (unsigned int stride = blockDim.x / 2;
+         stride > 0; stride >>= 1) {
+        if (tid < stride) {
+            shared[tid] += shared[tid + stride];
+        }
+        __syncthreads();
+    }
+
+    if (tid == 0) {
+        *result = shared[0];
+    }
+}
+
+int main() {
+    size_t bytes = (size_t)N * sizeof(float);
+
+    float *h_input = (float*)malloc(bytes);
+    if (!h_input) {
+        fprintf(stderr, "Host allocation failed\n");
+        return EXIT_FAILURE;
+    }
+
+    // Initialize input values
+    double cpuResult = 0.0;
+
+    for (int i = 0; i < N; i++) {
+        h_input[i] = (float)(i % 100) * 0.001f;
+        cpuResult += (double)h_input[i];
+    }
+
+    // CPU timing is measured separately.
+    // The input initialization above is excluded from the timing.
+    double cpuStart = 0.0;
+    double cpuEnd = 0.0;
+
+    cpuStart = (double)clock() / CLOCKS_PER_SEC;
+    double cpuCheck = 0.0;
+
+    for (int i = 0; i < N; i++) {
+        cpuCheck += (double)h_input[i];
+    }
+
+    cpuEnd = (double)clock() / CLOCKS_PER_SEC;
+    double cpuMs = (cpuEnd - cpuStart) * 1000.0;
+
+    int blocks = (N + THREADS - 1) / THREADS;
+
+    float *d_input;
+    float *d_partial;
+    float *d_result;
+
+    CUDA_CHECK(cudaMalloc(&d_input, bytes));
+    CUDA_CHECK(cudaMalloc(&d_partial,
+                          (size_t)blocks * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_result, sizeof(float)));
+
+    CUDA_CHECK(cudaMemcpy(d_input, h_input, bytes,
+                          cudaMemcpyHostToDevice));
+
+    cudaEvent_t start, stop;
+    CUDA_CHECK(cudaEventCreate(&start));
+    CUDA_CHECK(cudaEventCreate(&stop));
+
+    CUDA_CHECK(cudaEventRecord(start));
+
+    reduceBlocks<<<blocks, THREADS>>>(d_input, d_partial, N);
+    CUDA_CHECK(cudaGetLastError());
+
+    reduceFinal<<<1, THREADS>>>(d_partial, d_result, blocks);
+    CUDA_CHECK(cudaGetLastError());
+
+    CUDA_CHECK(cudaEventRecord(stop));
+    CUDA_CHECK(cudaEventSynchronize(stop));
+
+    float gpuMs = 0.0f;
+    CUDA_CHECK(cudaEventElapsedTime(&gpuMs, start, stop));
+
+    float gpuResult = 0.0f;
+    CUDA_CHECK(cudaMemcpy(&gpuResult, d_result, sizeof(float),
+                          cudaMemcpyDeviceToHost));
+
+    double absoluteError = fabs((double)gpuResult - cpuCheck);
+    double relativeError = absoluteError / fabs(cpuCheck);
+
+    int correct = relativeError < 1e-4;
+
+    double speedup = cpuMs / gpuMs;
+
+    printf("Shared Memory Reduction Results\n");
+    printf("--------------------------------\n");
+    printf("Input elements : %d\n", N);
+    printf("Threads/block  : %d\n", THREADS);
+    printf("Number blocks  : %d\n", blocks);
+    printf("CPU result     : %.6f\n", cpuCheck);
+    printf("GPU result     : %.6f\n", gpuResult);
+    printf("Absolute error : %.6f\n", absoluteError);
+    printf("Relative error : %.8f\n", relativeError);
+    printf("CPU time       : %.3f ms\n", cpuMs);
+    printf("GPU time       : %.3f ms\n", gpuMs);
+    printf("Speedup        : %.3fx\n", speedup);
+    printf("Verification   : %s\n",
+           correct ? "PASSED" : "FAILED");
+
+    FILE *csv = fopen("reduction_results.csv", "w");
+    if (csv) {
+        fprintf(csv,
+            "N,CPU_result,GPU_result,CPU_ms,GPU_ms,"
+            "Speedup,Relative_error,Verification\n");
+
+        fprintf(csv,
+            "%d,%.8f,%.8f,%.6f,%.6f,%.6f,%.10f,%s\n",
+            N, cpuCheck, gpuResult, cpuMs, gpuMs,
+            speedup, relativeError,
+            correct ? "PASSED" : "FAILED");
+
+        fclose(csv);
+    }
+
+    CUDA_CHECK(cudaEventDestroy(start));
+    CUDA_CHECK(cudaEventDestroy(stop));
+
+    CUDA_CHECK(cudaFree(d_input));
+    CUDA_CHECK(cudaFree(d_partial));
+    CUDA_CHECK(cudaFree(d_result));
+
+    free(h_input);
+
+    return correct ? EXIT_SUCCESS : EXIT_FAILURE;
+}

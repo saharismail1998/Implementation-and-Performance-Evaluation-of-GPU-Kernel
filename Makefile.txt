@@ -1,0 +1,26 @@
+
+NVCC = nvcc
+NVCC_FLAGS = -O3 -std=c++17 -lineinfo
+OPENMP_FLAGS = -Xcompiler -fopenmp
+
+SRC_DIR = src
+BIN_DIR = bin
+
+all: directories vec_add matmul reduce
+
+directories:
+	mkdir -p $(BIN_DIR)
+
+vec_add: directories
+	$(NVCC) $(NVCC_FLAGS) $(SRC_DIR)/vec_add.cu -o $(BIN_DIR)/vec_add
+
+matmul: directories
+	$(NVCC) $(NVCC_FLAGS) $(OPENMP_FLAGS) $(SRC_DIR)/matmul.cu -o $(BIN_DIR)/matmul
+
+reduce: directories
+	$(NVCC) $(NVCC_FLAGS) $(SRC_DIR)/reduce.cu -o $(BIN_DIR)/reduce
+
+clean:
+	rm -rf $(BIN_DIR)
+
+.PHONY: all directories vec_add matmul reduce clean

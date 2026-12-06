@@ -1,0 +1,31 @@
+
+#!/bin/bash
+
+set -e
+
+mkdir -p profiling/logs
+
+if ! command -v ncu >/dev/null 2>&1; then
+    echo "ERROR: Nsight Compute (ncu) is not installed."
+    exit 1
+fi
+
+if [ ! -f bin/matmul ]; then
+    echo "ERROR: bin/matmul not found. Run make first."
+    exit 1
+fi
+
+echo "Nsight Compute version:"
+ncu --version
+
+echo "Profiling matrix multiplication..."
+
+ncu \
+  --set full \
+  --target-processes all \
+  --kernel-name regex:matmulTiled \
+  ./bin/matmul \
+  2>&1 | tee profiling/logs/matmul_profile.txt
+
+echo "Profiling finished."
+echo "Log saved in profiling/logs/matmul_profile.txt"

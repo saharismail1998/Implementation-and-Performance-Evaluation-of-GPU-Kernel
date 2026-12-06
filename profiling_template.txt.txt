@@ -1,0 +1,41 @@
+
+CUDA Matrix Multiplication - Profiling Results
+===============================================
+
+GPU Model:
+CUDA Version:
+Nsight Compute Version:
+
+Kernel:
+matmulTiled<TILE16>
+
+Metrics:
+-----------------------------------------------
+Achieved Occupancy:
+SM Utilization:
+DRAM Throughput:
+Registers per Thread:
+Shared Memory per Block:
+
+Bottleneck Analysis:
+-----------------------------------------------
+[Write the bottleneck based on actual measurements]
+
+Optimization:
+-----------------------------------------------
+Original TILE:
+Optimized TILE:
+
+Before Optimization:
+Execution Time:
+Achieved Occupancy:
+DRAM Throughput:
+
+After Optimization:
+Execution Time:
+Achieved Occupancy:
+DRAM Throughput:
+
+Performance Improvement:
+-----------------------------------------------
+[Calculate using actual measurements]

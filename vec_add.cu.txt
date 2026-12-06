@@ -1,0 +1,121 @@
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <cuda_runtime.h>
+
+#define N (1 << 20)
+#define THREADS_PER_BLOCK 256
+
+#define CUDA_CHECK(call) do { \
+    cudaError_t err = call; \
+    if (err != cudaSuccess) { \
+        fprintf(stderr, "CUDA error: %s\n", cudaGetErrorString(err)); \
+        exit(EXIT_FAILURE); \
+    } \
+} while (0)
+
+__global__ void vectorAdd(const float *A, const float *B,
+                          float *C, int n) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (idx < n) {
+        C[idx] = A[idx] + B[idx];
+    }
+}
+
+int main() {
+    size_t bytes = N * sizeof(float);
+
+    float *h_A = (float*)malloc(bytes);
+    float *h_B = (float*)malloc(bytes);
+    float *h_C = (float*)malloc(bytes);
+    float *h_reference = (float*)malloc(bytes);
+
+    if (!h_A || !h_B || !h_C || !h_reference) {
+        fprintf(stderr, "Host memory allocation failed\n");
+        return EXIT_FAILURE;
+    }
+
+    for (int i = 0; i < N; i++) {
+        h_A[i] = (float)(i % 100) * 0.5f;
+        h_B[i] = (float)(i % 50) * 0.25f;
+    }
+
+    // CPU reference
+    for (int i = 0; i < N; i++) {
+        h_reference[i] = h_A[i] + h_B[i];
+    }
+
+    float *d_A, *d_B, *d_C;
+
+    CUDA_CHECK(cudaMalloc(&d_A, bytes));
+    CUDA_CHECK(cudaMalloc(&d_B, bytes));
+    CUDA_CHECK(cudaMalloc(&d_C, bytes));
+
+    CUDA_CHECK(cudaMemcpy(d_A, h_A, bytes,
+                          cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_B, h_B, bytes,
+                          cudaMemcpyHostToDevice));
+
+    int blocks = (N + THREADS_PER_BLOCK - 1)
+                 / THREADS_PER_BLOCK;
+
+    cudaEvent_t start, stop;
+    CUDA_CHECK(cudaEventCreate(&start));
+    CUDA_CHECK(cudaEventCreate(&stop));
+
+    CUDA_CHECK(cudaEventRecord(start));
+
+    vectorAdd<<<blocks, THREADS_PER_BLOCK>>>(d_A, d_B, d_C, N);
+
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaEventRecord(stop));
+    CUDA_CHECK(cudaEventSynchronize(stop));
+
+    float milliseconds = 0.0f;
+    CUDA_CHECK(cudaEventElapsedTime(&milliseconds, start, stop));
+
+    CUDA_CHECK(cudaMemcpy(h_C, d_C, bytes,
+                          cudaMemcpyDeviceToHost));
+
+    // Verify correctness
+    int errors = 0;
+    for (int i = 0; i < N; i++) {
+        if (fabs(h_C[i] - h_reference[i]) > 1e-5f) {
+            errors++;
+        }
+    }
+
+    // Effective bandwidth:
+    // 2 reads + 1 write = 3 * N * sizeof(float)
+    double transferred_bytes = 3.0 * N * sizeof(float);
+    double seconds = milliseconds / 1000.0;
+    double bandwidth_GBps =
+        transferred_bytes / seconds / 1e9;
+
+    printf("Vector Addition Results\n");
+    printf("-----------------------\n");
+    printf("N                 : %d\n", N);
+    printf("Threads per block : %d\n", THREADS_PER_BLOCK);
+    printf("Number of blocks  : %d\n", blocks);
+    printf("Execution time    : %.4f ms\n", milliseconds);
+    printf("Effective BW      : %.3f GB/s\n", bandwidth_GBps);
+    printf("Verification      : %s\n",
+           errors == 0 ? "PASSED" : "FAILED");
+    printf("Number of errors  : %d\n", errors);
+
+    CUDA_CHECK(cudaEventDestroy(start));
+    CUDA_CHECK(cudaEventDestroy(stop));
+
+    CUDA_CHECK(cudaFree(d_A));
+    CUDA_CHECK(cudaFree(d_B));
+    CUDA_CHECK(cudaFree(d_C));
+
+    free(h_A);
+    free(h_B);
+    free(h_C);
+    free(h_reference);
+
+    return errors == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}
